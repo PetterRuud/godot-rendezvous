@@ -1,7 +1,8 @@
 ## The addon against a running server (RENDEZVOUS_SERVER, default ws://127.0.0.1:8787: `pnpm dev` in worker/). Two
 ## players in this process, each in a branch with its own SceneMultiplayer, as two games would be: one hosts and gets
 ## a code, the other joins with it, they link over WebRTC, and an RPC goes from player to host. Then: a code nobody
-## hosts, and a player with another version, are turned away with why; the host closing the room keeps the link.
+## hosts, and a player with another version, are turned away with why; the host closing the room keeps the link. Last,
+## four players: the host and three others all link, and an RPC between two players goes through the host.
 ##   godot --headless --path . -s tests/rendezvous_test.gd
 extends SceneTree
 
@@ -70,10 +71,51 @@ func _run() -> void:
 	_check(refused == [["version", "0.3.0"]], "another version is turned away, with the host's: %s" % [refused])
 	other_host.close()
 
+	await _four_players()
+
 	for f in failures:
 		printerr(f)
 	print("OK" if failures.is_empty() else "FAIL")
 	quit(0 if failures.is_empty() else 1)
+
+
+## A room for four: the host and three players link (a star: each player to the host, peer 1), and an RPC from one
+## player to another goes through the host, as SceneMultiplayer relays between clients by itself.
+func _four_players() -> void:
+	var h := _rendezvous(_branch("H4"), "0.2.0")
+	var four: Array[String] = []
+	h.code_ready.connect(func(c: String) -> void: four.append(c))
+	h.host(4)
+	await _until(func() -> bool: return not four.is_empty())
+	var hb: Node = h.get_parent()
+	var at_host: Array[int] = []
+	hb.multiplayer.peer_connected.connect(func(id: int) -> void: at_host.append(id))
+	var players: Array[Rendezvous] = []
+	for i in 3:
+		var p := _rendezvous(_branch("P%d" % i), "0.2.0")
+		p.join(four[0] if not four.is_empty() else "")
+		players.append(p)
+	await _until(func() -> bool: return at_host.size() == 3 and players.all(func(p: Rendezvous) -> bool:
+		return p.get_parent().multiplayer.multiplayer_peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED))
+	at_host.sort()
+	_check(at_host == [2, 3, 4], "a room for four: the host sees players 2, 3 and 4 join (%s)" % [at_host])
+	_check(players.all(func(p: Rendezvous) -> bool: return p.get_parent().multiplayer.multiplayer_peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED),
+		"all three players are connected to the host")
+	var by_id := {}
+	for p in players:
+		by_id[p.peer_id] = p.get_parent()
+	if by_id.has(2) and by_id.has(3):
+		var heard_at_2: Echo = by_id[2].get_node("Echo")
+		by_id[3].get_node("Echo").rpc_id(2, "said", "hello from 3")
+		await _until(func() -> bool: return heard_at_2.heard != "")
+		_check(heard_at_2.heard == "hello from 3" and heard_at_2.from == 3, "an RPC from player 3 to player 2 goes through the host: %s from %d" % [heard_at_2.heard, heard_at_2.from])
+	var fifth := _rendezvous(_branch("P5"), "0.2.0")
+	var turned: Array = []
+	fifth.failed.connect(func(why: String, _d: Dictionary) -> void: turned.append(why))
+	fifth.join(four[0] if not four.is_empty() else "")
+	await _until(func() -> bool: return not turned.is_empty())
+	_check(turned == ["full"], "a fifth player finds the room full (%s)" % [turned])
+	h.close()
 
 
 ## A branch with its own SceneMultiplayer, as a separate game would have, and an Echo node for the RPC.

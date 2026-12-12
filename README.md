@@ -48,7 +48,10 @@ r.close()          # the room and its code go; the match goes on
 up), `timeout`, `no-webrtc` (the extension is missing). `step` reports progress for a status line: `room`, `found`,
 `linking`, `linked`.
 
-The host is peer 1. A room holds 2–16 players, the host included.
+The host is peer 1. A room holds 2–16 players, the host included (`r.host(4)` for four). The players form a star:
+each links to the host, and SceneMultiplayer passes messages between players through the host by itself (its
+`server_relay`), which suits a game where the host runs the match. The host's connection carries everyone's
+traffic, so with many players or a lot of data per player, the host's upload is the limit.
 
 ## Running the server
 
