@@ -70,6 +70,23 @@ static func available() -> bool:
 	return ok
 
 
+## The ICE servers this build can use. Desktop builds (webrtc-native, on libjuice) reach TURN over UDP only, so the
+## server's TCP and TLS relay addresses go (they'd only print warnings); browsers keep them all, for networks that
+## block UDP. A server left with no address goes too.
+static func usable_ice(servers: Array, browser: bool) -> Array:
+	if browser:
+		return servers
+	var out := []
+	for s: Dictionary in servers:
+		var urls := (s.get("urls", []) as Array).filter(func(u: String) -> bool:
+			return not u.begins_with("turns:") and not (u.begins_with("turn:") and u.contains("transport=tcp")))
+		if not urls.is_empty():
+			var kept := s.duplicate()
+			kept["urls"] = urls
+			out.append(kept)
+	return out
+
+
 ## Opens a room for `players` players in all (2–16, the host too). `code_ready` follows.
 func host(players: int = 2) -> void:
 	_connect("/v1/%s/host?version=%s&players=%d" % [game.uri_encode(), version.uri_encode(), players])
@@ -133,14 +150,14 @@ func _on_message(msg: Dictionary) -> void:
 		"room":
 			code = str(msg["code"])
 			peer_id = 1
-			_ice = msg.get("ice", [])
+			_ice = usable_ice(msg.get("ice", []), OS.has_feature("web"))
 			_make_peer()
 			code_ready.emit(code)
 			step.emit("room", 0)
 		"welcome":
 			code = str(msg["code"])
 			peer_id = int(msg["id"])
-			_ice = msg.get("ice", [])
+			_ice = usable_ice(msg.get("ice", []), OS.has_feature("web"))
 			_make_peer()
 			step.emit("found", 1)
 			_link(1)

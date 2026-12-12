@@ -18,6 +18,12 @@ func _initialize() -> void:
 
 func _run() -> void:
 	_check(Rendezvous.available(), "this build can make WebRTC links (webrtc-native is there)")
+	var cf := [{"urls": ["stun:stun.cloudflare.com:3478"]}, {"urls": ["turn:turn.cloudflare.com:3478?transport=udp",
+		"turn:turn.cloudflare.com:3478?transport=tcp", "turns:turn.cloudflare.com:5349?transport=tcp",
+		"turn:turn.cloudflare.com:443?transport=udp"], "username": "u", "credential": "c"}, {"urls": ["turns:only.example:443"]}]
+	_check(Rendezvous.usable_ice(cf, false) == [{"urls": ["stun:stun.cloudflare.com:3478"]}, {"urls": ["turn:turn.cloudflare.com:3478?transport=udp",
+		"turn:turn.cloudflare.com:443?transport=udp"], "username": "u", "credential": "c"}], "desktop builds keep only UDP relays, and drop a server left with none")
+	_check(Rendezvous.usable_ice(cf, true) == cf, "browsers keep every relay")
 	var a := _branch("A")
 	var b := _branch("B")
 	var host := _rendezvous(a, "0.2.0")
