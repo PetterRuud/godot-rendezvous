@@ -68,8 +68,12 @@ jobs:
           nohup pnpm exec wrangler dev --port 8787 --ip 127.0.0.1 > ../wrangler.log 2>&1 &
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:8787/health && exit 0; sleep 1; done
           cat ../wrangler.log; exit 1
+      # Godot 4.8's editor crashes on exit the first time an import finds a new GDExtension (webrtc-native here). The
+      # import is done by then, and the next one exits cleanly, so the first may fail and the second may not.
       - name: Import
-        run: timeout 300 "$GODOT" --headless --path . --import > import.log 2>&1 || (tail -20 import.log; exit 1)
+        run: |
+          timeout 300 "$GODOT" --headless --path . --import > import.log 2>&1 || true
+          timeout 300 "$GODOT" --headless --path . --import > import.log 2>&1 || (tail -20 import.log; exit 1)
       - name: Two players link through the Worker
         run: |
           timeout 120 "$GODOT" --headless --path . -s tests/rendezvous_test.gd 2>&1 | tee test.log
