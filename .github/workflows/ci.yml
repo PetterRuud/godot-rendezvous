@@ -1,0 +1,76 @@
+# The Worker's tests and type checks, then the Godot addon against the Worker running locally (wrangler dev), with
+# Godot and webrtc-native checked against their published checksums.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: worker/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: worker/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - run: pnpm check
+
+  godot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GODOT_VERSION: 4.8-stable
+      # SHA-512 of Godot_v4.8-stable_linux.x86_64.zip, from the release's SHA512-SUMS.txt.
+      GODOT_SHA512: 3b56f9fe8f0ea24c9af9ed820d6f7897664aef4aa0fba5fa8cfc2ed6022782bba1a7a1ca69b940e680b0e942b3e154c651db1609c9eb9c96f31f2fad8352193b
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: worker/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: worker/pnpm-lock.yaml
+      - name: Godot
+        run: |
+          zip="Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          curl -fsSL -o "$zip" "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/${zip}"
+          echo "${GODOT_SHA512}  ${zip}" | sha512sum -c -
+          unzip -q "$zip" -d "$HOME/godot"
+          echo "GODOT=$HOME/godot/Godot_v${GODOT_VERSION}_linux.x86_64" >> "$GITHUB_ENV"
+      - name: webrtc-native
+        run: tools/fetch-webrtc.sh
+      - name: The Worker, locally
+        working-directory: worker
+        run: |
+          pnpm install --frozen-lockfile
+          nohup pnpm exec wrangler dev --port 8787 --ip 127.0.0.1 > ../wrangler.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8787/health && exit 0; sleep 1; done
+          cat ../wrangler.log; exit 1
+      - name: Import
+        run: timeout 300 "$GODOT" --headless --path . --import > import.log 2>&1 || (tail -20 import.log; exit 1)
+      - name: Two players link through the Worker
+        run: |
+          timeout 120 "$GODOT" --headless --path . -s tests/rendezvous_test.gd 2>&1 | tee test.log
+          grep -q "^OK" test.log

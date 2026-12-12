@@ -1,0 +1,18 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "godot-rendezvous",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-12-01",
+	"durable_objects": {
+		"bindings": [{ "name": "ROOMS", "class_name": "Room" }]
+	},
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
+	"vars": {
+		// Games that may open rooms, comma-separated ("*" for any). Each game's rooms are its own.
+		"GAMES": "openfire"
+	},
+	// Secrets (never in this file): TURN_KEY_ID and TURN_KEY_API_TOKEN, from Cloudflare Realtime → TURN Server.
+	// Set them with `pnpm wrangler secret put TURN_KEY_ID` (and the same for the token). Without them, rooms hand out
+	// STUN only: direct links work, the relay doesn't.
+	"observability": { "enabled": true }
+}

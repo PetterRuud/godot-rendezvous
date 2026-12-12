@@ -1,0 +1,113 @@
+# godot-rendezvous
+
+Join codes for Godot multiplayer. One player hosts and gets a short code (`K7Q·XPM`); the others type it in. No IP
+addresses, no port forwarding.
+
+A small server on Cloudflare (a Worker and a Durable Object per room) introduces the players and hands out relay
+credentials. The match itself runs over WebRTC, directly between the players when their routers allow it, and through
+Cloudflare's TURN relay when they don't. Godot's `SceneMultiplayer` sits on top as usual, so RPCs and
+`peer_connected` work as with ENet.
+
+```
+host ──wss /v1/<game>/host──▶ Worker ──▶ Room "<game>/<code>" (Durable Object)
+   ◀── {t: room, code, id: 1, ice}                │
+player ──wss /v1/<game>/join/<code>──────────────▶│ ── {t: peer, id: 2} ──▶ host
+   ◀── {t: welcome, id: 2, ice}                   │
+host ◀──── offer / answer / candidates, relayed by peer id ────▶ player
+host ◀═════════ the match: WebRTC (direct, or Cloudflare TURN) ═════════▶ player
+```
+
+- `addons/rendezvous/`: the Godot client (`Rendezvous`, MIT). Copy it into a game.
+- `worker/`: the server (TypeScript, Cloudflare Workers).
+- `tests/`: the client against the server, two players in one Godot process.
+
+## Using it in a Godot game
+
+1. Copy `addons/rendezvous/` into the game.
+2. Desktop builds need Godot's [webrtc-native](https://github.com/godotengine/webrtc-native) extension (MIT):
+   `tools/fetch-webrtc.sh` puts version 1.2.2 in `addons/webrtc_native/`, checked against its SHA-256 (copy the
+   script into the game, or the folder it makes). Web exports have WebRTC built in.
+3. Add the game's id to `GAMES` in `worker/wrangler.jsonc`.
+
+```gdscript
+var r := Rendezvous.new()
+r.server = "wss://rendezvous.example.com"
+r.game = "mygame"
+r.version = str(ProjectSettings.get_setting("application/config/version"))
+add_child(r)  # sets this branch's multiplayer.multiplayer_peer
+r.code_ready.connect(func(code: String): $Code.text = code)  # the host shows this
+r.linked.connect(func(id: int): print("linked with ", id))
+r.failed.connect(func(why: String, detail: Dictionary): print("can't: ", why))
+r.host(2)          # or, on the other computer: r.join("K7Q-XPM")
+# ... once everyone is in:
+r.close()          # the room and its code go; the match goes on
+```
+
+`failed` says why: `unreachable` (the server), `no-room` (no host with that code), `version` (the host runs
+`detail.host_version`; leave `version` empty to skip the check), `full`, `closed` (the host left before the link was
+up), `timeout`, `no-webrtc` (the extension is missing). `step` reports progress for a status line: `room`, `found`,
+`linking`, `linked`.
+
+The host is peer 1. A room holds 2–16 players, the host included.
+
+## Running the server
+
+On a Cloudflare account (the free plan is enough: Workers, Durable Objects and 1,000 GB of TURN a month are free):
+
+```bash
+cd worker
+pnpm install
+pnpm wrangler login
+pnpm wrangler deploy
+```
+
+For the relay, create a TURN key (Cloudflare dashboard → Realtime → TURN Server → Create) and give the Worker its ID
+and secret. They are secrets: they go to Cloudflare, never into this repository.
+
+```bash
+pnpm wrangler secret put TURN_KEY_ID
+pnpm wrangler secret put TURN_KEY_API_TOKEN
+```
+
+Without them the Worker hands out STUN only: players link directly where their routers allow it, but there is no
+relay. Each player's TURN credentials expire after 4 hours. To give the Worker its own name (`rendezvous.example.com`),
+add a custom domain to it in the Cloudflare dashboard.
+
+Locally: `pnpm dev` serves it on `ws://127.0.0.1:8787`.
+
+## Protocol
+
+WebSocket, one JSON object per message.
+
+| Server → client | |
+| --- | --- |
+| `{t: "room", code, id: 1, players, ice}` | The host's room is open. `ice`: STUN and (with the TURN key) TURN servers for `WebRTCPeerConnection.initialize`. |
+| `{t: "welcome", code, id, players, ice}` | A player is in, as peer `id`. |
+| `{t: "peer", id}` | To the host: peer `id` came in. The host sends it an offer. |
+| `{t: "offer" \| "answer" \| "candidate", from, ...}` | Relayed from peer `from`. |
+| `{t: "left", id}` | To the host: peer `id` left the room. |
+| `{t: "closed"}` | The room ended (its host left, or 6 hours went by). |
+| `{t: "error", why, host_version?}` | Turned away, then closed with code 4000 and `why` as the reason (`version:<host's version>`). |
+
+Clients send `{t: "offer" | "answer" | "candidate", to, ...}`: players only to the host, the host to any player.
+Nothing else is passed on, and nothing over 16 KB.
+
+## Privacy
+
+The server sees the IP addresses of the players who use it: it needs them to link players. It keeps nothing once a
+room ends. A room ends when its host leaves, or after 6 hours at the most. Cloudflare's logs follow Cloudflare's
+policies.
+
+## Tests
+
+```bash
+cd worker && pnpm test && pnpm check          # the server, in Cloudflare's runtime
+tools/fetch-webrtc.sh && (cd worker && pnpm dev) &
+godot --headless --path . --import && godot --headless --path . -s tests/rendezvous_test.gd
+```
+
+CI runs both on every push.
+
+## Licence
+
+MIT. webrtc-native, fetched by `tools/fetch-webrtc.sh`, is MIT too, with its own dependencies' licences in its folder.

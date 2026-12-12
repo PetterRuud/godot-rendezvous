@@ -1,0 +1,8 @@
+; The test project for the rendezvous addon (addons/rendezvous). worker/ is the server, ignored here (.gdignore).
+
+config_version=5
+
+[application]
+
+config/name="godot-rendezvous"
+config/features=PackedStringArray("4.8")

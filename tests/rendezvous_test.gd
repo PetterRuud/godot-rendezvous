@@ -1,0 +1,121 @@
+## The addon against a running server (RENDEZVOUS_SERVER, default ws://127.0.0.1:8787: `pnpm dev` in worker/). Two
+## players in this process, each in a branch with its own SceneMultiplayer, as two games would be: one hosts and gets
+## a code, the other joins with it, they link over WebRTC, and an RPC goes from player to host. Then: a code nobody
+## hosts, and a player with another version, are turned away with why; the host closing the room keeps the link.
+##   godot --headless --path . -s tests/rendezvous_test.gd
+extends SceneTree
+
+const TIMEOUT_MSEC := 20000
+
+var failures: Array[String] = []
+var server := OS.get_environment("RENDEZVOUS_SERVER") if OS.has_environment("RENDEZVOUS_SERVER") else "ws://127.0.0.1:8787"
+
+
+func _initialize() -> void:
+	_run.call_deferred()
+
+
+func _run() -> void:
+	_check(Rendezvous.available(), "this build can make WebRTC links (webrtc-native is there)")
+	var a := _branch("A")
+	var b := _branch("B")
+	var host := _rendezvous(a, "0.2.0")
+	var guest := _rendezvous(b, "0.2.0")
+
+	var codes: Array[String] = []
+	host.code_ready.connect(func(c: String) -> void: codes.append(c))
+	host.host(2)
+	await _until(func() -> bool: return not codes.is_empty())
+	_check(codes.size() == 1 and codes[0].length() == 6, "the host gets a six-letter code: %s" % [codes])
+	_check(a.multiplayer.is_server() and a.multiplayer.get_unique_id() == 1, "the host's branch is the server, peer 1")
+
+	var up := {"a": [], "b": []}
+	a.multiplayer.peer_connected.connect(func(id: int) -> void: up["a"].append(id))
+	b.multiplayer.connected_to_server.connect(func() -> void: up["b"].append(1))
+	var typed := codes[0].to_lower().insert(3, "-") if not codes.is_empty() else ""
+	guest.join(typed)
+	await _until(func() -> bool: return not up["a"].is_empty() and not up["b"].is_empty())
+	_check(up["a"] == [guest.peer_id] and guest.peer_id == 2, "the host sees the player join as peer 2: %s" % [up["a"]])
+	_check(up["b"] == [1], "the player connects to the host, by the code typed in lower case with a dash")
+
+	var echo_a: Echo = a.get_node("Echo")
+	b.get_node("Echo").rpc_id(1, "said", "hello from B")
+	await _until(func() -> bool: return echo_a.heard != "")
+	_check(echo_a.heard == "hello from B" and echo_a.from == 2, "an RPC goes from player to host over WebRTC: %s from %d" % [echo_a.heard, echo_a.from])
+
+	var failed := {}
+	guest.failed.connect(func(why: String, _d: Dictionary) -> void: failed["guest"] = why)
+	host.close()
+	await create_timer(1.0).timeout
+	_check(not failed.has("guest") and b.multiplayer.multiplayer_peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED,
+		"the host closing the room keeps the link")
+
+	var nobody := _rendezvous(_branch("C"), "0.2.0")
+	var why_c := []
+	nobody.failed.connect(func(why: String, _d: Dictionary) -> void: why_c.append(why))
+	nobody.join("ABCDEF")
+	await _until(func() -> bool: return not why_c.is_empty())
+	_check(why_c == ["no-room"], "a code nobody hosts: no-room (%s)" % [why_c])
+
+	var other_host := _rendezvous(_branch("D"), "0.3.0")
+	var other_codes: Array[String] = []
+	other_host.code_ready.connect(func(c: String) -> void: other_codes.append(c))
+	other_host.host(2)
+	await _until(func() -> bool: return not other_codes.is_empty())
+	var older := _rendezvous(_branch("E"), "0.2.0")
+	var refused := []
+	older.failed.connect(func(why: String, d: Dictionary) -> void: refused.append([why, d.get("host_version", "")]))
+	older.join(other_codes[0] if not other_codes.is_empty() else "")
+	await _until(func() -> bool: return not refused.is_empty())
+	_check(refused == [["version", "0.3.0"]], "another version is turned away, with the host's: %s" % [refused])
+	other_host.close()
+
+	for f in failures:
+		printerr(f)
+	print("OK" if failures.is_empty() else "FAIL")
+	quit(0 if failures.is_empty() else 1)
+
+
+## A branch with its own SceneMultiplayer, as a separate game would have, and an Echo node for the RPC.
+func _branch(name: String) -> Node:
+	var n := Node.new()
+	n.name = name
+	root.add_child(n)
+	set_multiplayer(SceneMultiplayer.new(), n.get_path())
+	var echo := Echo.new()
+	echo.name = "Echo"
+	n.add_child(echo)
+	return n
+
+
+func _rendezvous(branch: Node, version: String) -> Rendezvous:
+	var r := Rendezvous.new()
+	r.server = server
+	r.game = "openfire"
+	r.version = version
+	branch.add_child(r)
+	return r
+
+
+func _until(done: Callable) -> void:
+	var start := Time.get_ticks_msec()
+	while not done.call() and Time.get_ticks_msec() - start < TIMEOUT_MSEC:
+		await process_frame
+
+
+func _check(ok: bool, what: String) -> void:
+	print("%s  %s" % ["ok  " if ok else "FAIL", what])
+	if not ok:
+		failures.append(what)
+
+
+class Echo:
+	extends Node
+
+	var heard := ""
+	var from := 0
+
+	@rpc("any_peer", "call_remote", "reliable")
+	func said(text: String) -> void:
+		heard = text
+		from = multiplayer.get_remote_sender_id()
