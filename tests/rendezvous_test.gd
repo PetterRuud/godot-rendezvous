@@ -105,6 +105,10 @@ func _four_players() -> void:
 	for p in players:
 		by_id[p.peer_id] = p.get_parent()
 	if by_id.has(2) and by_id.has(3):
+		# Players hear of each other from the host (SceneMultiplayer's relay), a moment after each links: wait for it,
+		# as a game would before sending to another player.
+		await _until(func() -> bool: return by_id[3].multiplayer.get_peers().has(2))
+		_check(by_id[3].multiplayer.get_peers().has(2), "player 3 hears of player 2 from the host")
 		var heard_at_2: Echo = by_id[2].get_node("Echo")
 		by_id[3].get_node("Echo").rpc_id(2, "said", "hello from 3")
 		await _until(func() -> bool: return heard_at_2.heard != "")
