@@ -32,6 +32,9 @@ signal linked(peer_id: int)
 ## `detail.host_version`), "full", "closed" (the host left before the link was up), "timeout" (no link in
 ## LINK_TIMEOUT_SEC), "no-webrtc" (this build has no WebRTC: the extension is missing).
 signal failed(why: String, detail: Dictionary)
+## The room ended while links were up: its time ran out, or the server lost this player's socket. The links stay up,
+## but no one else can join with `code` (a host that wants more players opens a new room).
+signal room_ended
 
 ## How long a link may take once both players are in the room.
 const LINK_TIMEOUT_SEC := 20.0
@@ -133,7 +136,10 @@ func _process(_delta: float) -> void:
 			# Once a link is up, the room closing (its host done with it, or its time up) is just the end of the
 			# introductions: the match goes on.
 			if _any_linked():
+				var ended := not _done
 				_done = true
+				if ended:
+					room_ended.emit()
 			elif not _done and _ws.get_close_code() == REFUSED:
 				# Turned away: why is in the close frame ("no-room", "full", "version:<host's version>").
 				var why := _ws.get_close_reason().get_slice(":", 0)
@@ -177,7 +183,11 @@ func _on_message(msg: Dictionary) -> void:
 			if _links.has(from):
 				(_links[from] as WebRTCPeerConnection).add_ice_candidate(str(msg.get("media", "")), int(msg.get("index", 0)), str(msg.get("name", "")))
 		"left":
+			# The server lost that player's socket. A link that is still up stays: a blip in the player's line to the
+			# server is no reason to drop them, and a player who really goes takes the link down with them.
 			var id := int(msg["id"])
+			if peer and peer.has_peer(id) and bool(peer.get_peer(id).get("connected", false)):
+				return
 			if peer and peer.has_peer(id):
 				peer.remove_peer(id)
 			_links.erase(id)

@@ -2,7 +2,8 @@
 ## players in this process, each in a branch with its own SceneMultiplayer, as two games would be: one hosts and gets
 ## a code, the other joins with it, they link over WebRTC, and an RPC goes from player to host. Then: a code nobody
 ## hosts, and a player with another version, are turned away with why; the host closing the room keeps the link. Last,
-## four players: the host and three others all link, and an RPC between two players goes through the host.
+## four players: the host and three others all link, and an RPC between two players goes through the host; a player
+## whose line to the server drops stays linked, and the host's room ending under it says `room_ended`.
 ##   godot --headless --path . -s tests/rendezvous_test.gd
 extends SceneTree
 
@@ -51,11 +52,14 @@ func _run() -> void:
 	_check(echo_a.heard == "hello from B" and echo_a.from == 2, "an RPC goes from player to host over WebRTC: %s from %d" % [echo_a.heard, echo_a.from])
 
 	var failed := {}
+	var closed_ended := [0]
 	guest.failed.connect(func(why: String, _d: Dictionary) -> void: failed["guest"] = why)
+	host.room_ended.connect(func() -> void: closed_ended[0] += 1)
 	host.close()
 	await create_timer(1.0).timeout
 	_check(not failed.has("guest") and b.multiplayer.multiplayer_peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED,
 		"the host closing the room keeps the link")
+	_check(closed_ended[0] == 0, "and a room the host closes is not a room that ended")
 
 	var nobody := _rendezvous(_branch("C"), "0.2.0")
 	var why_c := []
@@ -125,6 +129,19 @@ func _four_players() -> void:
 	fifth.join(four[0] if not four.is_empty() else "")
 	await _until(func() -> bool: return not turned.is_empty())
 	_check(turned == ["full"], "a fifth player finds the room full (%s)" % [turned])
+	# A player's line to the server drops while their link holds: the host keeps them.
+	var gone: Array[int] = []
+	hb.multiplayer.peer_disconnected.connect(func(id: int) -> void: gone.append(id))
+	players[0]._ws.close(1000, "test")
+	await create_timer(2.0).timeout
+	_check(gone.is_empty() and hb.multiplayer.get_peers().size() == 3,
+		"a player's line to the server drops; the host keeps their link (%s gone)" % [gone])
+	# The host's room ends under it (its time up, or its own line to the server gone) with players linked.
+	var ended := [0]
+	h.room_ended.connect(func() -> void: ended[0] += 1)
+	h._ws.close(1000, "test")
+	await _until(func() -> bool: return ended[0] > 0)
+	_check(ended[0] == 1 and hb.multiplayer.get_peers().size() == 3, "the host's room ends with players linked: room_ended, and the links stay")
 	h.close()
 
 

@@ -48,6 +48,11 @@ r.close()          # the room and its code go; the match goes on
 up), `timeout`, `no-webrtc` (the extension is missing). `step` reports progress for a status line: `room`, `found`,
 `linking`, `linked`.
 
+A host that keeps its room open through the match (so a player who drops can come back by the same code) hears
+`room_ended` if the room goes while players are linked (its 6 hours up, or the server lost the host's socket): the
+links stay up, but the code no longer works. A player whose own line to the server drops, while their link to the host
+holds, stays in the match.
+
 The host is peer 1. A room holds 2–16 players, the host included (`r.host(4)` for four). The players form a star:
 each links to the host, and SceneMultiplayer passes messages between players through the host by itself (its
 `server_relay`), which suits a game where the host runs the match. The host's connection carries everyone's
