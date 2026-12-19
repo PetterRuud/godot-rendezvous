@@ -12,8 +12,12 @@ export interface IceEnv {
 	TURN_KEY_API_TOKEN?: string;
 }
 
-/** Long enough for a match, short enough that copied credentials soon stop working. */
-export const TURN_TTL_SECONDS = 4 * 60 * 60;
+/**
+ * Cloudflare's longest (48 hours, its TURN FAQ). A relayed link refreshes its allocation with these credentials, so
+ * they must outlast the match, which goes on over its links after the room's 6 hours; copied credentials still stop
+ * working within two days.
+ */
+export const TURN_TTL_SECONDS = 48 * 60 * 60;
 export const STUN: IceServer = { urls: ["stun:stun.cloudflare.com:3478", "stun:stun.cloudflare.com:443"] };
 
 export async function iceServers(env: IceEnv): Promise<IceServer[]> {

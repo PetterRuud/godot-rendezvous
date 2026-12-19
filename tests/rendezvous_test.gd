@@ -3,7 +3,8 @@
 ## a code, the other joins with it, they link over WebRTC, and an RPC goes from player to host. Then: a code nobody
 ## hosts, and a player with another version, are turned away with why; the host closing the room keeps the link. Last,
 ## four players: the host and three others all link, and an RPC between two players goes through the host; a player
-## whose line to the server drops stays linked, and the host's room ending under it says `room_ended`.
+## whose line to the server drops stays linked, and the host's room ending under it says `room_ended`. First, without
+## the server, SplitPeer's parts are put together and what does not belong is thrown away.
 ##   godot --headless --path . -s tests/rendezvous_test.gd
 extends SceneTree
 
@@ -18,6 +19,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
+	_split_peer()
 	_check(Rendezvous.available(), "this build can make WebRTC links (webrtc-native is there)")
 	var cf := [{"urls": ["stun:stun.cloudflare.com:3478"]}, {"urls": ["turn:turn.cloudflare.com:3478?transport=udp",
 		"turn:turn.cloudflare.com:3478?transport=tcp", "turns:turn.cloudflare.com:5349?transport=tcp",
@@ -91,6 +93,47 @@ func _run() -> void:
 
 ## A room for four: the host and three players link (a star: each player to the host, peer 1), and an RPC from one
 ## player to another goes through the host, as SceneMultiplayer relays between clients by itself.
+## A message larger than a WebRTC message goes in parts and comes out whole; a message put together past the cap is
+## thrown away, and what follows it still comes through.
+func _split_peer() -> void:
+	var reliable := MultiplayerPeer.TRANSFER_MODE_RELIABLE
+	var peer := SplitPeer.new(OfflineMultiplayerPeer.new(), 1024 * 1024)
+	var big := Crypto.new().generate_random_bytes(300 * 1024)
+	var parts := SplitPeer.split(big)
+	_check(parts.size() == 5 and parts.all(func(p: PackedByteArray) -> bool: return p.size() <= SplitPeer.PART + 1)
+		and parts[0][0] == SplitPeer.FIRST and parts[1][0] == SplitPeer.MORE and parts[4][0] == SplitPeer.LAST, "SplitPeer: 300 KB goes in five parts of at most 64 KB")
+	for part in parts:
+		peer._take(part, 2, 0, reliable)
+	peer._take(SplitPeer.split(PackedByteArray([7, 8]))[0], 3, 0, reliable)
+	_check(peer._get_available_packet_count() == 2 and peer._get_packet_peer() == 2 and peer._get_packet_script() == big
+		and peer._get_packet_peer() == 3 and peer._get_packet_script() == PackedByteArray([7, 8]), "SplitPeer: the parts come out whole, from their sender")
+	var chunk := PackedByteArray([SplitPeer.MORE])
+	chunk.resize(SplitPeer.PART + 1)
+	chunk[0] = SplitPeer.FIRST
+	peer._take(chunk, 2, 0, reliable)
+	chunk[0] = SplitPeer.MORE
+	for i in peer.assembly_max / SplitPeer.PART + 2:
+		peer._take(chunk, 2, 0, reliable)
+	peer._take(PackedByteArray([SplitPeer.LAST, 1]), 2, 0, reliable)
+	peer._take(PackedByteArray([9, 1, 2]), 2, 0, reliable)
+	peer._take(SplitPeer.split(PackedByteArray([5]))[0], 2, 0, reliable)
+	peer._take(PackedByteArray([SplitPeer.WHOLE]), 2, 0, reliable)
+	peer._take(PackedByteArray([SplitPeer.LAST]), 2, 0, reliable)
+	_check(peer._get_available_packet_count() == 1 and peer._get_packet_script() == PackedByteArray([5]),
+		"SplitPeer: a message past the cap, one of no known kind, and empty ones are thrown away; the next comes through")
+	# A message whose parts broke off (a send that failed half way) is not run into the next one.
+	var first := SplitPeer.split(Crypto.new().generate_random_bytes(200 * 1024))
+	var second := Crypto.new().generate_random_bytes(150 * 1024)
+	peer._take(first[0], 4, 0, reliable)
+	peer._take(first[1], 4, 0, reliable)
+	for part in SplitPeer.split(second):
+		peer._take(part, 4, 0, reliable)
+	peer._take(first[3], 4, 0, reliable)
+	_check(peer._get_available_packet_count() == 1 and peer._get_packet_script() == second,
+		"SplitPeer: parts broken off are dropped when the next message begins, and a last part with no first goes too")
+	_check(SplitPeer.new(OfflineMultiplayerPeer.new())._get_max_packet_size() == SplitPeer.ASSEMBLY_MAX, "SplitPeer: the cap is 16 MiB unless given")
+
+
 func _four_players() -> void:
 	var h := _rendezvous(_branch("H4"), "0.2.0")
 	var four: Array[String] = []

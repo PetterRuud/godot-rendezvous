@@ -17,7 +17,8 @@ host ◀──── offer / answer / candidates, relayed by peer id ───�
 host ◀═════════ the match: WebRTC (direct, or Cloudflare TURN) ═════════▶ player
 ```
 
-- `addons/rendezvous/`: the Godot client (`Rendezvous`, MIT). Copy it into a game.
+- `addons/rendezvous/`: the Godot client (`Rendezvous`, and `SplitPeer` for messages over WebRTC's limit; MIT). Copy
+  it into a game.
 - `worker/`: the server (TypeScript, Cloudflare Workers).
 - `tests/`: the client against the server, two players in one Godot process.
 
@@ -53,6 +54,22 @@ A host that keeps its room open through the match (so a player who drops can com
 links stay up, but the code no longer works. A player whose own line to the server drops, while their link to the host
 holds, stays in the match.
 
+A WebRTC data channel loses a message over about 256 KB. A game that sends more in one RPC (a saved world, a map)
+can wrap the peer in `SplitPeer` (`addons/rendezvous/split_peer.gd`), which sends reliable messages in 64 KB parts and
+puts them together at the other end; the other side must wrap its peer too. Set `attach` off and attach it yourself
+once the peer is made:
+
+```gdscript
+r.attach = false
+var wrap := func() -> void: multiplayer.multiplayer_peer = SplitPeer.new(r.peer)
+r.code_ready.connect(func(_code: String) -> void: wrap.call())  # the host
+r.step.connect(func(what: String, _id: int) -> void:
+	if what == "found":  # a player
+		wrap.call())
+```
+
+`SplitPeer.new(peer, largest)` throws away a message put together past `largest` bytes (16 MiB unless given).
+
 The host is peer 1. A room holds 2–16 players, the host included (`r.host(4)` for four). The players form a star:
 each links to the host, and SceneMultiplayer passes messages between players through the host by itself (its
 `server_relay`), which suits a game where the host runs the match. The host's connection carries everyone's
@@ -80,7 +97,8 @@ pnpm wrangler secret put TURN_KEY_API_TOKEN
 ```
 
 Without them the Worker hands out STUN only: players link directly where their routers allow it, but there is no
-relay. Each player's TURN credentials expire after 4 hours. To give the Worker its own name (`rendezvous.example.com`),
+relay. Each player's TURN credentials expire after 48 hours, Cloudflare's longest, so a relayed match can go on
+long after its room has gone. To give the Worker its own name (`rendezvous.example.com`),
 add a custom domain to it in the Cloudflare dashboard.
 
 Locally: `pnpm dev` serves it on `ws://127.0.0.1:8787`.
