@@ -9,7 +9,7 @@
 	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
 	"vars": {
 		// Games that may open rooms, comma-separated ("*" for any). Each game's rooms are its own.
-		"GAMES": "openfire"
+		"GAMES": "openfire,havets-hersker"
 	},
 	// Secrets (never in this file): TURN_KEY_ID and TURN_KEY_API_TOKEN, from Cloudflare Realtime → TURN Server.
 	// Set them with `pnpm wrangler secret put TURN_KEY_ID` (and the same for the token). Without them, rooms hand out
